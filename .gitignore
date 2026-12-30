@@ -1,0 +1,11 @@
+.env
+__pycache__/
+.pytest_cache/
+*.py[cod]
+runtime/
+data/raw/
+data/processed/
+artifacts/
+*.pt
+*.safetensors
+*.log

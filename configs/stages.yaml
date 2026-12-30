@@ -1,0 +1,33 @@
+stages:
+  stage1:
+    name: language_foundation
+    objective: causal_lm
+    initialize_from: null
+    learning_rate: 0.0003
+    min_learning_rate: 0.00003
+    total_steps: 250000  # about 1.024B token positions at 512 x 8 x batch1
+    min_prepared_text_bytes: 1073741824
+    required_languages: [fa, en]
+    max_runtime_hours: 5.75
+  stage2:
+    name: scientific_continued_pretraining
+    objective: causal_lm
+    initialize_from: stage1
+    learning_rate: 0.00008
+    min_learning_rate: 0.000008
+    total_steps: 100000  # about 409.6M token positions at 512 x 8 x batch1
+    min_prepared_text_bytes: 1073741824
+    required_source_groups:
+      - names: [local_openstax_books, local_pmc_oa, local_science_other, bioasq_official_local]
+        min_accepted_bytes: 268435456
+        description: at least 256 MiB from approved science/biology-specific sources
+    max_runtime_hours: 5.75
+  stage3:
+    name: conversational_sft
+    objective: sft
+    initialize_from: stage2
+    learning_rate: 0.00003
+    min_learning_rate: 0.000003
+    total_steps: 20000  # SFT starting budget; about 81.9M token positions at max context/accumulation
+    min_prepared_text_bytes: 524288000
+    max_runtime_hours: 5.75

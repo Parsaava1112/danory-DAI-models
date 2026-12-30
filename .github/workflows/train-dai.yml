@@ -1,0 +1,131 @@
+name: DAI-100M CPU Pipeline
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Select one preparation/training action"
+        required: true
+        type: choice
+        options:
+          - preflight
+          - smoke-test
+          - inspect-stage1
+          - inspect-stage2
+          - inspect-stage3
+          - prepare-stage1
+          - prepare-stage2
+          - prepare-stage3
+          - train-tokenizer
+          - train-stage1
+          - train-stage2
+          - train-stage3
+          - evaluate-stage1
+          - evaluate-stage2
+          - evaluate-stage3
+          - export-stage1
+          - export-stage2
+          - export-stage3
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dai100m-cpu-training
+  cancel-in-progress: false
+
+jobs:
+  pipeline:
+    # Register a Linux x64 self-hosted runner and add the labels: cpu
+    runs-on: [self-hosted, linux, x64, cpu]
+    # Self-hosted jobs can run longer for dataset preparation. Each training
+    # action is separately stopped by dai.cli after 5.75 hours and saves a checkpoint.
+    timeout-minutes: 1380
+    env:
+      DAI_DATA_ROOT: /srv/dai100m
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      HF_MODEL_REPO_ID: ${{ vars.HF_MODEL_REPO_ID }}
+      DAI_LOG_LEVEL: INFO
+      CUDA_VISIBLE_DEVICES: ""
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          # Install the CPU-only PyTorch wheel explicitly; the remaining
+          # requirements then see this satisfied version and do not fetch CUDA.
+          pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.3,<3.0"
+          pip install -r requirements.txt
+
+      - name: Run selected pipeline action
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$DAI_DATA_ROOT"
+          case "${{ inputs.action }}" in
+            preflight)
+              python -m dai.cli preflight
+              ;;
+            smoke-test)
+              python -m dai.cli smoke-test
+              ;;
+            inspect-stage1)
+              python -m dai.cli inspect --stage stage1
+              ;;
+            inspect-stage2)
+              python -m dai.cli inspect --stage stage2
+              ;;
+            inspect-stage3)
+              python -m dai.cli inspect --stage stage3
+              ;;
+            train-tokenizer)
+              python -m dai.cli tokenizer --stage stage1
+              ;;
+            prepare-stage1)
+              python -m dai.cli prepare --stage stage1
+              ;;
+            prepare-stage2)
+              python -m dai.cli prepare --stage stage2
+              ;;
+            prepare-stage3)
+              python -m dai.cli prepare --stage stage3
+              ;;
+            train-stage1)
+              python -m dai.cli train --stage stage1 --max-hours 5.75
+              ;;
+            train-stage2)
+              python -m dai.cli train --stage stage2 --max-hours 5.75
+              ;;
+            train-stage3)
+              python -m dai.cli train --stage stage3 --max-hours 5.75
+              ;;
+            evaluate-stage1)
+              python -m dai.cli evaluate --stage stage1
+              ;;
+            evaluate-stage2)
+              python -m dai.cli evaluate --stage stage2
+              ;;
+            evaluate-stage3)
+              python -m dai.cli evaluate --stage stage3
+              ;;
+            export-stage1)
+              python -m dai.cli export --stage stage1
+              ;;
+            export-stage2)
+              python -m dai.cli export --stage stage2
+              ;;
+            export-stage3)
+              python -m dai.cli export --stage stage3
+              ;;
+            *)
+              echo "Unknown action"
+              exit 2
+              ;;
+          esac
