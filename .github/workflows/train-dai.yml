@@ -1,53 +1,27 @@
-name: DAI-100M GitHub-hosted CPU training
+name: DAI-100M One-Click CPU Pipeline
 
 on:
   workflow_dispatch:
-    inputs:
-      action:
-        description: "مرحله اجرایی را انتخاب کنید"
-        required: true
-        type: choice
-        options:
-          - preflight
-          - smoke-test
-          - inspect-stage1
-          - inspect-stage2
-          - inspect-stage3
-          - train-tokenizer
-          - pin-datasets
-          - train-stage1
-          - train-stage2
-          - train-stage3
-          - evaluate-stage1
-          - evaluate-stage2
-          - evaluate-stage3
-          - export-stage1
-          - export-stage2
-          - export-stage3
-      auto_continue:
-        description: "پس از هر قطعه، اجرای بعدی را خودکار آغاز کند"
-        required: true
-        type: boolean
-        default: false
 
 permissions:
   contents: write
   actions: write
 
 concurrency:
-  group: dai100m-hosted-cpu-training
+  group: dai100m-one-click-pipeline
   cancel-in-progress: false
 
 jobs:
   pipeline:
-    # Public standard runner: 4 vCPU / 16 GiB RAM / 14 GiB SSD.
-    # Private standard runner: 2 vCPU / 8 GiB RAM / 14 GiB SSD.
-    # A fresh runner is provisioned for every job; state is restored from GitHub Releases.
-    runs-on: ubuntu-latest
+    # GitHub-hosted runner; this is intentionally not a self-hosted runner.
+    runs-on: ubuntu-24.04
     timeout-minutes: 360
+    permissions:
+      contents: write
+      actions: write
     env:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
       HF_MODEL_REPO_ID: ${{ vars.HF_MODEL_REPO_ID }}
       DAI_LOG_LEVEL: INFO
       DAI_STATE_RELEASE_TAG: dai100m-state
@@ -56,13 +30,12 @@ jobs:
       MKL_NUM_THREADS: "4"
       OPENBLAS_NUM_THREADS: "1"
       TOKENIZERS_PARALLELISM: "true"
-      CUDA_VISIBLE_DEVICES: ""
+      HF_HUB_DISABLE_TELEMETRY: "1"
       PYTHONUNBUFFERED: "1"
-      INPUT_ACTION: ${{ inputs.action }}
-      AUTO_CONTINUE: ${{ inputs.auto_continue }}
+      CUDA_VISIBLE_DEVICES: ""
 
     steps:
-      - name: Verify GitHub-hosted runner (not self-hosted)
+      - name: Verify GitHub-hosted Runner
         shell: bash
         run: |
           set -euo pipefail
@@ -71,195 +44,78 @@ jobs:
           echo "Runner OS: ${RUNNER_OS:-unknown}"
           echo "Runner architecture: ${RUNNER_ARCH:-unknown}"
           if [[ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ]]; then
-            echo "ERROR: This workflow must use a GitHub-hosted runner. Check jobs.pipeline.runs-on." >&2
+            echo "ERROR: This workflow requires a GitHub-hosted runner." >&2
             exit 1
           fi
 
-      - name: Checkout source
+      - name: Record the job start time for the training time budget
+        shell: bash
+        run: echo "DAI_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout repository
         uses: actions/checkout@v7
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v7
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
 
-      - name: Configure ephemeral runner paths
+      - name: Configure runner storage and diagnostics
         shell: bash
         run: |
           set -euo pipefail
           echo "DAI_DATA_ROOT=$RUNNER_TEMP/dai100m" >> "$GITHUB_ENV"
           echo "HF_HOME=$RUNNER_TEMP/huggingface" >> "$GITHUB_ENV"
           echo "HF_DATASETS_CACHE=$RUNNER_TEMP/huggingface/datasets" >> "$GITHUB_ENV"
-          mkdir -p "$RUNNER_TEMP/dai100m" "$RUNNER_TEMP/huggingface/datasets"
-          echo "Runner temporary storage: $RUNNER_TEMP"
-          df -h "$RUNNER_TEMP"
-          nproc
+          echo "HF_HUB_CACHE=$RUNNER_TEMP/huggingface/hub" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/dai100m" "$RUNNER_TEMP/huggingface/datasets" "$RUNNER_TEMP/huggingface/hub"
+          echo "GitHub runner: ${RUNNER_ENVIRONMENT} / ${RUNNER_OS} / ${RUNNER_ARCH}"
+          echo "CPU cores: $(nproc)"
           free -h
+          df -h "$RUNNER_TEMP"
           gh --version
+          python --version
 
-      - name: Install CPU-only dependencies
+      - name: Install CPU-only PyTorch and project dependencies
         shell: bash
         run: |
           set -euo pipefail
           python -m pip install --upgrade pip setuptools wheel
-          pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.3,<3.0"
-          pip install -r requirements.txt
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.3,<3.0"
+          python -m pip install -r requirements.txt
           python - <<'PY'
           import torch
           print("PyTorch:", torch.__version__)
-          print("CUDA available (must be ignored):", torch.cuda.is_available())
-          print("CPU threads:", torch.get_num_threads())
+          print("CUDA available (must remain unused):", torch.cuda.is_available())
+          print("CPU thread count:", torch.get_num_threads())
           PY
 
-      - name: Preflight runner and configuration
+      - name: Run automated tests
+        shell: bash
+        run: python -m pytest -q
+
+      - name: Run model smoke test
+        shell: bash
+        run: python -m dai.cli smoke-test
+
+      - name: Preflight configuration and runner capacity
         shell: bash
         run: python -m dai.cli preflight
 
-      - name: Execute selected action
-        id: selected
+      - name: Run or resume complete pipeline
         shell: bash
-        run: |
-          set -euo pipefail
-          action="$INPUT_ACTION"
-          state_script="scripts/github_release_state.py"
+        run: python scripts/run_pipeline.py
 
-          pull_tokenizer() {
-            python "$state_script" pull-tokenizer --root "$DAI_DATA_ROOT"
-          }
-          pull_dataset_revisions() {
-            python "$state_script" pull-dataset-revisions --root "$DAI_DATA_ROOT" "$@"
-          }
-          pull_checkpoint() {
-            local stage="$1"
-            shift
-            python "$state_script" pull --stage "$stage" --root "$DAI_DATA_ROOT" "$@"
-          }
-
-          case "$action" in
-            preflight)
-              echo "Runner preflight already completed successfully in the preceding workflow step."
-              ;;
-            smoke-test)
-              python -m dai.cli smoke-test
-              ;;
-            inspect-stage1)
-              python -m dai.cli inspect --stage stage1
-              ;;
-            inspect-stage2)
-              python -m dai.cli inspect --stage stage2
-              ;;
-            inspect-stage3)
-              python -m dai.cli inspect --stage stage3
-              ;;
-            pin-datasets)
-              python "$state_script" pin-datasets --root "$DAI_DATA_ROOT"
-              python "$state_script" push-dataset-revisions --root "$DAI_DATA_ROOT"
-              ;;
-            train-tokenizer)
-              if ! pull_dataset_revisions --optional; then
-                python "$state_script" pin-datasets --root "$DAI_DATA_ROOT"
-                python "$state_script" push-dataset-revisions --root "$DAI_DATA_ROOT"
-              fi
-              python -m dai.cli tokenizer --stage stage1
-              python "$state_script" push-tokenizer --root "$DAI_DATA_ROOT"
-              ;;
-            train-stage1)
-              pull_dataset_revisions
-              pull_tokenizer
-              pull_checkpoint stage1 --optional
-              # Keep a 90-minute reserve under GitHub's six-hour hard job limit.
-              python -m dai.cli train --stage stage1 --max-hours 4.5
-              python "$state_script" push --stage stage1 --root "$DAI_DATA_ROOT"
-              ;;
-            train-stage2)
-              pull_dataset_revisions
-              pull_tokenizer
-              pull_checkpoint stage1 --require-complete
-              pull_checkpoint stage2 --optional
-              python -m dai.cli train --stage stage2 --max-hours 4.5
-              python "$state_script" push --stage stage2 --root "$DAI_DATA_ROOT"
-              ;;
-            train-stage3)
-              pull_dataset_revisions
-              pull_tokenizer
-              pull_checkpoint stage2 --require-complete
-              pull_checkpoint stage3 --optional
-              python -m dai.cli train --stage stage3 --max-hours 4.5
-              python "$state_script" push --stage stage3 --root "$DAI_DATA_ROOT"
-              ;;
-            evaluate-stage1|evaluate-stage2|evaluate-stage3)
-              stage="${action#evaluate-}"
-              pull_dataset_revisions
-              pull_tokenizer
-              pull_checkpoint "$stage" --require-complete
-              python -m dai.cli evaluate --stage "$stage"
-              python "$state_script" push-evaluation --stage "$stage" --root "$DAI_DATA_ROOT"
-              ;;
-            export-stage1|export-stage2|export-stage3)
-              stage="${action#export-}"
-              pull_tokenizer
-              pull_checkpoint "$stage" --require-complete
-              python -m dai.cli export --stage "$stage"
-              python "$state_script" push-export --stage "$stage" --root "$DAI_DATA_ROOT"
-              ;;
-            *)
-              echo "Unknown action: $action" >&2
-              exit 2
-              ;;
-          esac
-
-          next_action=""
-          case "$action" in
-            train-stage1|train-stage2|train-stage3)
-              stage="${action#train-}"
-              metadata="$DAI_DATA_ROOT/checkpoints/$stage/latest.json"
-              if [[ ! -f "$metadata" ]]; then
-                echo "Checkpoint metadata missing after training: $metadata" >&2
-                exit 1
-              fi
-              next_action="$(python - "$stage" "$metadata" <<'PY'
-          import json, sys
-          stage, path = sys.argv[1], sys.argv[2]
-          with open(path, "r", encoding="utf-8") as handle:
-              meta = json.load(handle)
-          complete = bool(meta.get("completed")) or int(meta.get("step", 0)) >= int(meta.get("total_steps", 0))
-          if not complete:
-              print(f"train-{stage}")
-          elif stage == "stage1":
-              print("train-stage2")
-          elif stage == "stage2":
-              print("train-stage3")
-          else:
-              print("evaluate-stage3")
-          PY
-          )"
-              ;;
-            evaluate-stage3)
-              next_action="export-stage3"
-              ;;
-          esac
-          echo "next_action=$next_action" >> "$GITHUB_OUTPUT"
-          echo "Requested action: $action"
-          echo "Next action: ${next_action:-none}"
-
-      - name: Automatically dispatch the next segment
-        if: ${{ inputs.auto_continue && steps.selected.outputs.next_action != '' }}
-        shell: bash
-        env:
-          NEXT_ACTION: ${{ steps.selected.outputs.next_action }}
-        run: |
-          set -euo pipefail
-          echo "Dispatching next action: $NEXT_ACTION"
-          gh workflow run train-dai.yml \
-            --repo "$GITHUB_REPOSITORY" \
-            --ref "$GITHUB_REF_NAME" \
-            -f "action=$NEXT_ACTION" \
-            -f "auto_continue=true"
-
-      - name: Print persistent state summary
+      - name: Print runner and persistent-state summary
         if: always()
         shell: bash
         run: |
-          echo "DAI action: $INPUT_ACTION"
-          echo "Release state tag: $DAI_STATE_RELEASE_TAG"
+          echo "Pipeline workflow finished with status: ${{ job.status }}"
+          echo "Release state tag: ${DAI_STATE_RELEASE_TAG}"
           df -h "$RUNNER_TEMP" || true
+          if [[ -d "$DAI_DATA_ROOT" ]]; then
+            du -sh "$DAI_DATA_ROOT" || true
+            find "$DAI_DATA_ROOT" -maxdepth 3 -type f -printf '%p %s bytes\n' | sort | tail -n 40 || true
+          fi

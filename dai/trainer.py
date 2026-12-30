@@ -240,7 +240,7 @@ def train_stage(stage: str, *, model_config_path: str = "configs/model.yaml", st
     _validate_prepared_stage(stage, stage_cfg, root)
     tcfg = all_model_cfg["training"]
     set_seed(int(tcfg.get("seed", 42)))
-    threads = max(1, int(tcfg.get("num_threads", os.cpu_count() or 1)))
+    threads = max(1, min(int(tcfg.get("num_threads", 4)), os.cpu_count() or 1))
     torch.set_num_threads(threads)
     torch.set_num_interop_threads(max(1, min(threads, 4)))
     device = torch.device("cpu")
@@ -355,7 +355,21 @@ def train_stage(stage: str, *, model_config_path: str = "configs/model.yaml", st
             "objective": objective,
         }
         _atomic_checkpoint(ckpt_path, payload)
-        LOG.info("Checkpoint saved (%s): %s", reason, ckpt_path)
+        # Keep the small Release sidecar synchronized with the exact checkpoint.
+        # Otherwise a resumed runner could upload a newer .pt file under an older
+        # step number and never mark a completed stage as complete.
+        write_json(
+            ckpt_path.with_name("latest.json"),
+            {
+                "stage": stage,
+                "step": int(step),
+                "total_steps": int(schedule_total_steps),
+                "completed": bool(int(step) >= int(schedule_total_steps)),
+                "data_samples_seen": int(data_samples_seen),
+                "objective": objective,
+            },
+        )
+        LOG.info("Checkpoint saved (%s): %s (step %d/%d)", reason, ckpt_path, step, schedule_total_steps)
 
     model.train()
     optimizer.zero_grad(set_to_none=True)

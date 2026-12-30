@@ -25,6 +25,7 @@ TAG = os.getenv("DAI_STATE_RELEASE_TAG", "dai100m-state")
 STAGES = ("stage1", "stage2", "stage3")
 ASSET_RE = re.compile(r"^(stage[123])-step-(\d{9,})\.(pt|json)$")
 MAX_ASSET_BYTES = int(1.90 * 1024**3)
+PREPARED_CHUNK_BYTES = 512 * 1024**2  # comfortably below the per-asset upload limit
 
 
 def run_gh(args: list[str], *, check: bool = True, capture: bool = False) -> subprocess.CompletedProcess:
@@ -148,7 +149,7 @@ def pull_tokenizer(root: Path, *, required: bool = True) -> bool:
     return True
 
 
-def _approved_hf_sources(config_path: Path) -> list[tuple[str, str, str]]:
+def _approved_hf_sources(config_path: Path, stages: tuple[str, ...] | None = None) -> list[tuple[str, str, str]]:
     import yaml
 
     if not config_path.is_file():
@@ -156,6 +157,8 @@ def _approved_hf_sources(config_path: Path) -> list[tuple[str, str, str]]:
     config = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
     sources: list[tuple[str, str, str]] = []
     for stage_name, stage_cfg in config.items():
+        if stages is not None and stage_name not in stages:
+            continue
         if not isinstance(stage_cfg, dict):
             continue
         for source in stage_cfg.get("sources", []):
@@ -180,14 +183,26 @@ def _approved_hf_sources(config_path: Path) -> list[tuple[str, str, str]]:
     return sources
 
 
-def pin_datasets(root: Path, config_path: Path = Path("configs/datasets.yaml")) -> Path:
-    """Resolve mutable dataset branches to immutable commit SHA revisions."""
+def pin_datasets(
+    root: Path,
+    config_path: Path = Path("configs/datasets.yaml"),
+    stages: tuple[str, ...] | None = None,
+) -> Path:
+    """Resolve configured dataset revisions to immutable commit SHAs, stage by stage."""
     from huggingface_hub import HfApi
 
     token = os.getenv("HF_TOKEN") or None
     api = HfApi(token=token)
+    manifest_path = root / "dataset_revisions.json"
     pinned: dict[str, dict[str, str]] = {}
-    for name, repo_id, requested_revision in _approved_hf_sources(config_path):
+    if manifest_path.is_file():
+        try:
+            previous = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if previous.get("schema_version") == 1 and isinstance(previous.get("sources"), dict):
+                pinned.update(previous["sources"])
+        except (OSError, json.JSONDecodeError):
+            LOG.warning("Existing dataset revision manifest is invalid; rebuilding it")
+    for name, repo_id, requested_revision in _approved_hf_sources(config_path, stages):
         LOG.info("Resolving immutable revision: %s (%s@%s)", name, repo_id, requested_revision)
         info = api.dataset_info(repo_id=repo_id, revision=requested_revision, token=token)
         sha = str(getattr(info, "sha", "") or "").strip()
@@ -200,7 +215,7 @@ def pin_datasets(root: Path, config_path: Path = Path("configs/datasets.yaml")) 
         "created_at": datetime.now(timezone.utc).isoformat(),
         "sources": pinned,
     }
-    target = root / "dataset_revisions.json"
+    target = manifest_path
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     LOG.info("Pinned %d approved dataset source(s) in %s", len(pinned), target)
@@ -238,6 +253,174 @@ def push_dataset_revisions(root: Path) -> None:
     run_gh(["release", "upload", TAG, str(target), "--clobber"])
     LOG.info("Published immutable dataset revision manifest to GitHub Release '%s'", TAG)
 
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(8 * 1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _config_digest(config_path: Path) -> str:
+    if not config_path.is_file():
+        raise FileNotFoundError(f"Dataset configuration not found: {config_path}")
+    return _sha256_file(config_path)
+
+
+def _prepared_manifest_name(stage: str) -> str:
+    if stage not in STAGES:
+        raise ValueError(f"Unknown stage: {stage}")
+    return f"{stage}-prepared-manifest.json"
+
+
+def push_prepared(stage: str, root: Path, config_path: Path = Path("configs/datasets.yaml")) -> dict:
+    """Persist prepared JSONL shards in chunked Release assets for ephemeral runners."""
+    folder = root / "processed" / stage
+    if not folder.is_dir() or not (folder / "prepare_report.json").is_file():
+        raise FileNotFoundError(f"Prepared data/report is missing: {folder}. Run `python -m dai.cli prepare --stage {stage}` first.")
+    files = sorted(path for path in folder.iterdir() if path.is_file() and path.name != "dedupe.sqlite3")
+    if not files:
+        raise RuntimeError(f"No prepared files found in {folder}")
+
+    ensure_release()
+    prefix = f"prepared-{stage}-"
+    entries = []
+    current_assets: list[str] = []
+    with tempfile.TemporaryDirectory(prefix=f"dai-prepared-upload-{stage}-") as temp_dir:
+        temp = Path(temp_dir)
+        for file_index, source in enumerate(files):
+            source_digest = _sha256_file(source)
+            chunks = []
+            part_index = 0
+            with source.open("rb") as src:
+                while True:
+                    part_path = temp / f"part-{file_index:03d}-{part_index:04d}.bin"
+                    remaining = PREPARED_CHUNK_BYTES
+                    written = 0
+                    with part_path.open("wb") as part:
+                        while remaining:
+                            block = src.read(min(8 * 1024 * 1024, remaining))
+                            if not block:
+                                break
+                            part.write(block)
+                            remaining -= len(block)
+                            written += len(block)
+                    if written == 0:
+                        part_path.unlink(missing_ok=True)
+                        break
+                    part_hash = _sha256_file(part_path)
+                    asset_name = f"{prefix}{file_index:03d}-{part_index:04d}-{part_hash[:12]}.part"
+                    upload_path = temp / asset_name
+                    part_path.replace(upload_path)
+                    # gh uses the local basename as the Release asset name.
+                    run_gh(["release", "upload", TAG, str(upload_path), "--clobber"])
+                    chunks.append({"name": asset_name, "size_bytes": written, "sha256": part_hash})
+                    current_assets.append(asset_name)
+                    upload_path.unlink(missing_ok=True)
+                    part_index += 1
+                    if written < PREPARED_CHUNK_BYTES:
+                        break
+            entries.append({
+                "path": source.name,
+                "size_bytes": source.stat().st_size,
+                "sha256": source_digest,
+                "chunks": chunks,
+            })
+            LOG.info("Published prepared file %s (%d chunks, %.1f MiB)", source.name, len(chunks), source.stat().st_size / (1024**2))
+
+        manifest = {
+            "schema_version": 1,
+            "stage": stage,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "dataset_config_sha256": _config_digest(config_path),
+            "files": entries,
+        }
+        manifest_path = temp / _prepared_manifest_name(stage)
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        run_gh(["release", "upload", TAG, str(manifest_path), "--clobber"])
+        current_assets.append(manifest_path.name)
+
+    # Delete stale chunks only after the new manifest is safely published.
+    for old_name in release_asset_names():
+        if old_name.startswith(prefix) and old_name not in current_assets:
+            try:
+                run_gh(["release", "delete-asset", TAG, old_name, "--yes"])
+            except Exception as exc:
+                LOG.warning("Could not remove stale prepared-data asset %s: %s", old_name, exc)
+    LOG.info("Prepared %s data persisted to Release '%s' (%d files)", stage, TAG, len(entries))
+    return manifest
+
+
+def pull_prepared(
+    stage: str,
+    root: Path,
+    *,
+    required: bool = True,
+    config_path: Path = Path("configs/datasets.yaml"),
+) -> bool:
+    """Restore and verify prepared stage shards from the persistent Release."""
+    manifest_name = _prepared_manifest_name(stage)
+    names = set(release_asset_names(optional=not required))
+    if manifest_name not in names:
+        if required:
+            raise RuntimeError(f"Prepared data manifest is missing for {stage}; prepare and publish this stage first.")
+        LOG.info("No persisted prepared data found for %s", stage)
+        return False
+
+    with tempfile.TemporaryDirectory(prefix=f"dai-prepared-download-{stage}-") as temp_dir:
+        temp = Path(temp_dir)
+        manifest_file = _download_asset(manifest_name, temp)
+        manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+        if manifest.get("schema_version") != 1 or manifest.get("stage") != stage:
+            raise RuntimeError(f"Invalid prepared-data manifest for {stage}")
+        expected_config = _config_digest(config_path)
+        if manifest.get("dataset_config_sha256") != expected_config:
+            message = f"Prepared {stage} data was created from a different configs/datasets.yaml; rebuild is required."
+            if required:
+                raise RuntimeError(message)
+            LOG.warning(message)
+            return False
+
+        target_dir = root / "processed" / stage
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for stale in target_dir.iterdir():
+            if stale.is_file():
+                stale.unlink()
+            elif stale.is_dir():
+                shutil.rmtree(stale)
+
+        for entry in manifest.get("files", []):
+            relative = Path(str(entry.get("path", "")))
+            if relative.is_absolute() or ".." in relative.parts or len(relative.parts) != 1:
+                raise RuntimeError(f"Unsafe prepared-data path in manifest: {relative}")
+            target = target_dir / relative.name
+            temp_target = target.with_suffix(target.suffix + ".download")
+            with temp_target.open("wb") as output:
+                total = 0
+                for chunk in entry.get("chunks", []):
+                    asset_name = str(chunk.get("name", ""))
+                    if not asset_name.startswith(f"prepared-{stage}-") or asset_name not in names:
+                        raise RuntimeError(f"Prepared-data chunk is missing or invalid: {asset_name}")
+                    downloaded = _download_asset(asset_name, temp)
+                    actual_size = downloaded.stat().st_size
+                    if actual_size != int(chunk.get("size_bytes", -1)) or _sha256_file(downloaded) != chunk.get("sha256"):
+                        raise RuntimeError(f"Prepared-data chunk integrity check failed: {asset_name}")
+                    with downloaded.open("rb") as part:
+                        shutil.copyfileobj(part, output, length=8 * 1024 * 1024)
+                    total += actual_size
+                    downloaded.unlink(missing_ok=True)
+            if total != int(entry.get("size_bytes", -1)) or _sha256_file(temp_target) != entry.get("sha256"):
+                temp_target.unlink(missing_ok=True)
+                raise RuntimeError(f"Prepared-data file integrity check failed: {target.name}")
+            os.replace(temp_target, target)
+            LOG.info("Restored prepared data: %s (%.1f MiB)", target, total / (1024**2))
+
+    if not (root / "processed" / stage / "prepare_report.json").is_file():
+        raise RuntimeError(f"Restored {stage} data does not include prepare_report.json")
+    LOG.info("Prepared %s data restored and verified", stage)
+    return True
 
 def push_tokenizer(root: Path) -> None:
     tokenizer_dir = root / "tokenizer"
@@ -289,6 +472,8 @@ def push_stage(stage: str, root: Path) -> dict:
     metadata["checkpoint_size_bytes"] = size
     metadata["checkpoint_sha256"] = digest.hexdigest()
     step = int(metadata["step"])
+    total_steps = int(metadata.get("total_steps", 0))
+    metadata["completed"] = bool(total_steps and step >= total_steps)
     asset_name = f"{stage}-step-{step:09d}.pt"
     sidecar_name = f"{stage}-step-{step:09d}.json"
     ensure_release()
@@ -396,6 +581,7 @@ def main() -> int:
     p_pin = sub.add_parser("pin-datasets")
     p_pin.add_argument("--root", default=os.getenv("DAI_DATA_ROOT", "./runtime"))
     p_pin.add_argument("--config", default="configs/datasets.yaml")
+    p_pin.add_argument("--stage", choices=STAGES, action="append", dest="stages", help="Pin only the selected stage(s)")
 
     p_pull_revisions = sub.add_parser("pull-dataset-revisions")
     p_pull_revisions.add_argument("--root", default=os.getenv("DAI_DATA_ROOT", "./runtime"))
@@ -403,6 +589,17 @@ def main() -> int:
 
     p_push_revisions = sub.add_parser("push-dataset-revisions")
     p_push_revisions.add_argument("--root", default=os.getenv("DAI_DATA_ROOT", "./runtime"))
+
+    p_push_prepared = sub.add_parser("push-prepared")
+    p_push_prepared.add_argument("--stage", choices=STAGES, required=True)
+    p_push_prepared.add_argument("--root", default=os.getenv("DAI_DATA_ROOT", "./runtime"))
+    p_push_prepared.add_argument("--config", default="configs/datasets.yaml")
+
+    p_pull_prepared = sub.add_parser("pull-prepared")
+    p_pull_prepared.add_argument("--stage", choices=STAGES, required=True)
+    p_pull_prepared.add_argument("--root", default=os.getenv("DAI_DATA_ROOT", "./runtime"))
+    p_pull_prepared.add_argument("--config", default="configs/datasets.yaml")
+    p_pull_prepared.add_argument("--optional", action="store_true")
 
     p_push = sub.add_parser("push")
     p_push.add_argument("--stage", choices=STAGES, required=True)
@@ -430,13 +627,19 @@ def main() -> int:
         elif args.command == "push-tokenizer":
             push_tokenizer(root)
         elif args.command == "pin-datasets":
-            pin_datasets(root, Path(args.config))
+            pin_datasets(root, Path(args.config), tuple(args.stages) if args.stages else None)
         elif args.command == "pull-dataset-revisions":
             ok = pull_dataset_revisions(root, required=not args.optional)
             if not ok:
                 return 3
         elif args.command == "push-dataset-revisions":
             push_dataset_revisions(root)
+        elif args.command == "push-prepared":
+            push_prepared(args.stage, root, Path(args.config))
+        elif args.command == "pull-prepared":
+            ok = pull_prepared(args.stage, root, required=not args.optional, config_path=Path(args.config))
+            if not ok:
+                return 3
         elif args.command == "push":
             push_stage(args.stage, root)
         elif args.command == "push-export":

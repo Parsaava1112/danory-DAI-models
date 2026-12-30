@@ -1,275 +1,330 @@
-# DAI-100M dataset registry.
-# `license_confirmed: true` is a project-owner attestation, not legal advice.
-# Never switch a gated/restrictive source to true without checking current terms,
-# upstream provenance, permitted model-training use, and intended distribution.
-
 stage1:
-  max_text_bytes: 10737418240  # 10 GiB extracted UTF-8 text budget (not compressed bytes)
+  max_text_bytes: 1610612736
   output_format: jsonl.gz
-  language_budgets: {fa: 70, en: 30}
+  language_budgets:
+    fa: 70
+    en: 30
   sources:
-    - name: naab
-      language: fa
-      enabled: true
-      kind: hf_text_glob
-      repo_id: SLPL/naab
-      path_prefix: data/train-
-      file_suffix: .txt
-      text_fields: [text]
-      weight: 20
-      license: MIT on current HF card; separately review rights in source websites
-      license_confirmed: true
-
-    - name: hmblogs
-      language: fa
-      enabled: true
-      kind: hf_parquet_glob
-      repo_id: sbunlp/hmblogs-v3
-      directories: [data]
-      text_fields: [text]
-      weight: 12
-      license: No clear license statement on current HF card; obtain written permission
-      license_confirmed: true
-
-    - name: targoman_tlpc
-      language: fa
-      enabled: true
-      kind: hf_json_glob
-      repo_id: Targoman/TLPC
-      directories: []
-      text_fields: [title, aboveTitle, subtitle, summary]
-      extract_nested_content: true
-      nested_fields: [content, qa, tags]
-      weight: 12
-      license: CC BY-NC-SA 4.0; gated; non-commercial restriction and access conditions apply
-      license_confirmed: true
-      gated: true
-
-    - name: divan
-      language: fa
-      enabled: true
-      kind: hf_parquet_glob
-      repo_id: lifeweb-ai/Divan
-      directories: [blogs, news, wikipedia]
-      text_fields: [text]
-      weight: 10
-      license: CC BY-SA 4.0; gated for company/academic access; review share-alike implications
-      license_confirmed: true
-      gated: true
-
-    - name: matina_persian
-      language: fa
-      enabled: true
-      kind: hf_json_glob
-      repo_id: MatinaAI/matina_persian_text_corpus
-      directories: []
-      text_fields: [text, content, body, title, abstract, paragraph]
-      extract_nested_content: true
-      nested_fields: [content]
-      weight: 16
-      license: CC BY-NC-ND 4.0 on current HF card; gated; do not use without written permission/legal clearance
-      license_confirmed: true
-      gated: true
-
-    - name: fineweb2_english
-      language: en
-      enabled: true
-      kind: hf_dataset
-      repo_id: HuggingFaceFW/fineweb-2
-      config: eng_Latn
-      split: train
-      text_fields: [text]
-      weight: 30
-      license: ODC-By 1.0; comply with attribution and underlying Common Crawl terms
-      license_confirmed: true
-
+  - name: naab
+    language: fa
+    enabled: true
+    kind: hf_text_glob
+    repo_id: SLPL/naab
+    path_prefix: data/train-
+    file_suffix: .txt
+    text_fields:
+    - text
+    weight: 20
+    license: MIT on current HF card; separately review rights in source websites
+    license_confirmed: true
+  - name: hmblogs
+    language: fa
+    enabled: false
+    kind: hf_parquet_glob
+    repo_id: sbunlp/hmblogs-v3
+    directories:
+    - data
+    text_fields:
+    - text
+    weight: 12
+    license: No clear license statement on current HF card; obtain written permission
+    license_confirmed: false
+    license_note: No clear license statement on the current dataset card; disabled until written permission is confirmed.
+  - name: targoman_tlpc
+    language: fa
+    enabled: false
+    kind: hf_json_glob
+    repo_id: Targoman/TLPC
+    directories: []
+    text_fields:
+    - title
+    - aboveTitle
+    - subtitle
+    - summary
+    extract_nested_content: true
+    nested_fields:
+    - content
+    - qa
+    - tags
+    weight: 12
+    license: CC BY-NC-SA 4.0; gated; non-commercial restriction and access conditions apply
+    license_confirmed: false
+    gated: true
+    license_note: CC BY-NC-SA 4.0 and gated; disabled until access and applicable non-commercial/share-alike permissions
+      are confirmed.
+  - name: divan
+    language: fa
+    enabled: false
+    kind: hf_parquet_glob
+    repo_id: lifeweb-ai/Divan
+    directories:
+    - blogs
+    - news
+    - wikipedia
+    text_fields:
+    - text
+    weight: 10
+    license: CC BY-SA 4.0; gated for company/academic access; review share-alike implications
+    license_confirmed: false
+    gated: true
+    license_note: CC BY-SA 4.0 and gated; disabled until gated access and share-alike obligations are reviewed.
+  - name: matina_persian
+    language: fa
+    enabled: false
+    kind: hf_json_glob
+    repo_id: MatinaAI/matina_persian_text_corpus
+    directories: []
+    text_fields:
+    - text
+    - content
+    - body
+    - title
+    - abstract
+    - paragraph
+    extract_nested_content: true
+    nested_fields:
+    - content
+    weight: 16
+    license: CC BY-NC-ND 4.0 on current HF card; gated; do not use without written permission/legal clearance
+    license_confirmed: false
+    gated: true
+    file_suffixes:
+    - .jsonl.gz
+    - .jsonl
+    - .json.gz
+    - .json
+    license_note: 'CC BY-NC-ND 4.0: disabled by default; enable only after confirming training and model-distribution
+      permissions.'
+  - name: fineweb2_english
+    language: en
+    enabled: true
+    kind: hf_dataset
+    repo_id: HuggingFaceFW/fineweb-2
+    config: eng_Latn
+    split: train
+    text_fields:
+    - text
+    weight: 30
+    license: ODC-By 1.0; comply with attribution and underlying Common Crawl terms
+    license_confirmed: true
 stage2:
-  max_text_bytes: 10737418240  # up to 10 GiB candidate text; actual volume depends on approved sources
+  max_text_bytes: 1610612736
   output_format: jsonl.gz
   sources:
-    - name: bioasq_official_local
-      enabled: true
-      kind: local_glob
-      path: raw/science/bioasq/**/*
-      text_fields: [question, answer, ideal_answer, snippets, documents, support]
-      weight: 8
-      license: Official BioASQ data is CC BY 2.5; confirm underlying NLM source conditions and retain attribution
-      license_confirmed: true
-
-    - name: pubmedqa
-      enabled: true
-      kind: hf_dataset
-      repo_id: llamafactory/PubMedQA
-      split: train
-      text_fields: [instruction, input, output]
-      weight: 10
-      license: Apache-2.0 on HF card; verify underlying abstract/source permissions
-      license_confirmed: true
-
-    - name: sciq
-      enabled: true
-      kind: hf_dataset
-      repo_id: allenai/sciq
-      split: train
-      text_fields: [question, support, correct_answer, distractor1, distractor2, distractor3]
-      weight: 10
-      license: CC BY-NC 3.0; non-commercial restriction
-      license_confirmed: true
-
-    - name: medmcqa
-      enabled: true
-      kind: hf_dataset
-      repo_id: openlifescienceai/medmcqa
-      split: train
-      text_fields: [subject_name, topic_name, question, opa, opb, opc, opd, cop, choice_type, exp]
-      weight: 10
-      license: Apache-2.0 on HF card; review provenance and included source materials
-      license_confirmed: true
-
-    - name: fineweb_edu_english
-      enabled: true
-      kind: hf_dataset
-      repo_id: HuggingFaceFW/fineweb-edu
-      config: sample-10BT
-      split: train
-      text_fields: [text]
-      weight: 20
-      license: ODC-By 1.0; educational English web text (not science-only); comply with Common Crawl terms
-      license_confirmed: true
-
-    - name: local_openstax_books
-      enabled: true
-      kind: local_glob
-      path: raw/science/openstax/**/*
-      text_fields: [text, title, abstract, body]
-      weight: 25
-      license: OpenStax is CC BY-NC-SA 4.0; commercial permission is required for commercial use
-      license_confirmed: true
-
-    - name: local_pmc_oa
-      enabled: true
-      kind: local_glob
-      path: raw/science/pmc_oa/**/*
-      text_fields: [text, title, abstract, body]
-      weight: 25
-      license: Only PMC OA articles in commercial-use-allowed license groups; verify each article license and use official PMC bulk-access services
-      license_confirmed: true
-
-    - name: local_science_other
-      enabled: true
-      kind: local_glob
-      path: raw/science/other/**/*
-      text_fields: [text, title, abstract, body, question, answer, ideal_answer, support, explanation]
-      weight: 10
-      license: Only sources with documented permission for the intended model training and distribution
-      license_confirmed: true
-
+  - name: bioasq_official_local
+    enabled: false
+    kind: local_glob
+    path: raw/science/bioasq/**/*
+    text_fields:
+    - question
+    - answer
+    - ideal_answer
+    - snippets
+    - documents
+    - support
+    weight: 8
+    license: Official BioASQ data is CC BY 2.5; confirm underlying NLM source conditions and retain attribution
+    license_confirmed: false
+  - name: pubmedqa
+    enabled: true
+    kind: hf_dataset
+    repo_id: llamafactory/PubMedQA
+    split: train
+    text_fields:
+    - instruction
+    - input
+    - output
+    weight: 5
+    license: Apache-2.0 on HF card; verify underlying abstract/source permissions
+    license_confirmed: true
+  - name: sciq
+    enabled: true
+    kind: hf_dataset
+    repo_id: allenai/sciq
+    split: train
+    text_fields:
+    - question
+    - support
+    - correct_answer
+    - distractor1
+    - distractor2
+    - distractor3
+    weight: 5
+    license: CC BY-NC 3.0; non-commercial restriction
+    license_confirmed: true
+  - name: medmcqa
+    enabled: true
+    kind: hf_dataset
+    repo_id: openlifescienceai/medmcqa
+    split: train
+    text_fields:
+    - subject_name
+    - topic_name
+    - question
+    - opa
+    - opb
+    - opc
+    - opd
+    - cop
+    - choice_type
+    - exp
+    weight: 5
+    license: Apache-2.0 on HF card; review provenance and included source materials
+    license_confirmed: true
+  - name: fineweb_edu_english
+    enabled: true
+    kind: hf_dataset
+    repo_id: HuggingFaceFW/fineweb-edu
+    config: sample-10BT
+    split: train
+    text_fields:
+    - text
+    weight: 50
+    license: ODC-By 1.0; educational English web text (not science-only); comply with Common Crawl terms
+    license_confirmed: true
+  - name: local_openstax_books
+    enabled: false
+    kind: local_glob
+    path: raw/science/openstax/**/*
+    text_fields:
+    - text
+    - title
+    - abstract
+    - body
+    weight: 25
+    license: OpenStax is CC BY-NC-SA 4.0; commercial permission is required for commercial use
+    license_confirmed: false
+  - name: local_pmc_oa
+    enabled: false
+    kind: local_glob
+    path: raw/science/pmc_oa/**/*
+    text_fields:
+    - text
+    - title
+    - abstract
+    - body
+    weight: 25
+    license: Only PMC OA articles in commercial-use-allowed license groups; verify each article license and use
+      official PMC bulk-access services
+    license_confirmed: false
+  - name: local_science_other
+    enabled: false
+    kind: local_glob
+    path: raw/science/other/**/*
+    text_fields:
+    - text
+    - title
+    - abstract
+    - body
+    - question
+    - answer
+    - ideal_answer
+    - support
+    - explanation
+    weight: 10
+    license: Only sources with documented permission for the intended model training and distribution
+    license_confirmed: false
 stage3:
-  max_text_bytes: 10737418240  # candidate pool cap; curated SFT output can be much smaller
+  max_text_bytes: 1073741824
   output_format: jsonl.gz
   sources:
-    - name: farsinstruct
-      enabled: true
-      kind: hf_dataset
-      repo_id: ParsiAI/FarsInstruct
-      split: train
-      format: instruction
-      input_field: inputs
-      output_field: outputs
-      weight: 30
-      license: Apache-2.0 on HF card; composite upstream datasets need provenance audit
-      license_confirmed: true
-
-    - name: persian_sft_master
-      enabled: true
-      kind: hf_dataset
-      repo_id: amiralifirouzi/Persian-SFT-102K
-      config: fa
-      split: train
-      format: messages
-      messages_field: messages
-      reject_qc_flagged: true
-      weight: 10
-      license: Composite license marked other; upstream rights differ and must be reviewed per record
-      license_confirmed: true
-
-    - name: mauxi_sft_persian
-      enabled: true
-      kind: hf_dataset
-      repo_id: xmanii/Mauxi-SFT-Persian
-      split: train
-      format: messages
-      messages_field: messages
-      weight: 7
-      license: Apache-2.0 on current HF card
-      license_confirmed: true
-
-    - name: maux_persian_sft_30k
-      enabled: true
-      kind: hf_dataset
-      repo_id: xmanii/Maux-Persian-SFT-30k
-      split: train
-      format: messages
-      messages_field: messages
-      weight: 15
-      license: Apache-2.0 on card; card contains an explicit non-competition intended-use notice; review before DAI use
-      license_confirmed: true
-
-    - name: maux_gpt_sft_20k
-      enabled: true
-      kind: hf_dataset
-      repo_id: xmanii/maux-gpt-sft-20k
-      split: train
-      format: conversations
-      messages_field: conversations
-      weight: 8
-      license: MIT on current HF card; generated/translated conversations, review provenance
-      license_confirmed: true
-
-    - name: persian_synthetic_instruct
-      enabled: true
-      kind: hf_dataset
-      repo_id: Heydaritoday/Persian-Synthetic-Instruct
-      split: train
-      format: instruction
-      input_field: input
-      output_field: output
-      weight: 4
-      license: Apache-2.0 on current HF card; synthetic LLM-generated data, quality audit required
-      license_confirmed: true
-
-    - name: persian_wikipedia_instruct
-      enabled: true
-      kind: hf_dataset
-      repo_id: Jamalianpour/persian-wikipedia-instruct
-      split: train
-      format: instruction
-      input_field: input
-      output_field: output
-      weight: 8
-      license: CC BY-SA 4.0; synthetic data; attribution/share-alike review required
-      license_confirmed: true
-
-    - name: ultrachat_english
-      enabled: true
-      kind: hf_dataset
-      repo_id: HuggingFaceH4/ultrachat_200k
-      config: default
-      split: train_sft
-      format: messages
-      messages_field: messages
-      weight: 15
-      license: MIT on current HF card; dialogues are ChatGPT-generated, not human conversations
-      license_confirmed: true
-
-    - name: pubmedqa_conversations
-      enabled: true
-      kind: hf_dataset
-      repo_id: llamafactory/PubMedQA
-      split: train
-      format: instruction
-      input_field: input
-      output_field: output
-      weight: 3
-      license: Apache-2.0 on HF card; verify underlying abstract/source permissions
-      license_confirmed: true
+  - name: farsinstruct
+    enabled: true
+    kind: hf_dataset
+    repo_id: ParsiAI/FarsInstruct
+    split: train
+    format: instruction
+    input_field: inputs
+    output_field: outputs
+    weight: 30
+    license: Apache-2.0 on HF card; composite upstream datasets need provenance audit
+    license_confirmed: true
+  - name: persian_sft_master
+    enabled: true
+    kind: hf_dataset
+    repo_id: amiralifirouzi/Persian-SFT-102K
+    config: fa
+    split: train
+    format: messages
+    messages_field: messages
+    reject_qc_flagged: true
+    weight: 10
+    license: Composite license marked other; upstream rights differ and must be reviewed per record
+    license_confirmed: true
+  - name: mauxi_sft_persian
+    enabled: true
+    kind: hf_dataset
+    repo_id: xmanii/Mauxi-SFT-Persian
+    split: train
+    format: messages
+    messages_field: messages
+    weight: 7
+    license: Apache-2.0 on current HF card
+    license_confirmed: true
+  - name: maux_persian_sft_30k
+    enabled: false
+    kind: hf_dataset
+    repo_id: xmanii/Maux-Persian-SFT-30k
+    split: train
+    format: messages
+    messages_field: messages
+    weight: 15
+    license: Apache-2.0 on card; card contains an explicit non-competition intended-use notice; review before DAI
+      use
+    license_confirmed: false
+    license_note: 'Disabled by default: the dataset card states it is not intended for training models that compete
+      with OpenAI offerings; obtain written permission before enabling.'
+  - name: maux_gpt_sft_20k
+    enabled: true
+    kind: hf_dataset
+    repo_id: xmanii/maux-gpt-sft-20k
+    split: train
+    format: conversations
+    messages_field: conversations
+    weight: 8
+    license: MIT on current HF card; generated/translated conversations, review provenance
+    license_confirmed: true
+  - name: persian_synthetic_instruct
+    enabled: true
+    kind: hf_dataset
+    repo_id: Heydaritoday/Persian-Synthetic-Instruct
+    split: train
+    format: instruction
+    input_field: input
+    output_field: output
+    weight: 4
+    license: Apache-2.0 on current HF card; synthetic LLM-generated data, quality audit required
+    license_confirmed: true
+  - name: persian_wikipedia_instruct
+    enabled: true
+    kind: hf_dataset
+    repo_id: Jamalianpour/persian-wikipedia-instruct
+    split: train
+    format: instruction
+    input_field: input
+    output_field: output
+    weight: 8
+    license: CC BY-SA 4.0; synthetic data; attribution/share-alike review required
+    license_confirmed: true
+  - name: ultrachat_english
+    enabled: true
+    kind: hf_dataset
+    repo_id: HuggingFaceH4/ultrachat_200k
+    config: default
+    split: train_sft
+    format: messages
+    messages_field: messages
+    weight: 15
+    license: MIT on current HF card; dialogues are ChatGPT-generated, not human conversations
+    license_confirmed: true
+  - name: pubmedqa_conversations
+    enabled: true
+    kind: hf_dataset
+    repo_id: llamafactory/PubMedQA
+    split: train
+    format: instruction
+    input_field: input
+    output_field: output
+    weight: 3
+    license: Apache-2.0 on HF card; verify underlying abstract/source permissions
+    license_confirmed: true
