@@ -36,8 +36,8 @@ training:
   warmup_steps: 500
   total_steps: 100000
   grad_clip_norm: 1.0
-  checkpoint_every_steps: 100
+  checkpoint_every_steps: 1000000000
   checkpoint_interval_seconds: 1800
   log_every_steps: 10
   seed: 20261230
-  save_optimizer_state: true
+  save_optimizer_state: false

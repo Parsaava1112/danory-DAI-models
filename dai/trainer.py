@@ -310,6 +310,15 @@ def train_stage(stage: str, *, model_config_path: str = "configs/model.yaml", st
             optimizer.load_state_dict(payload["optimizer_state"])
         if payload.get("scheduler_state"):
             scheduler.load_state_dict(payload["scheduler_state"])
+            # A compact resume artifact may intentionally omit AdamW moments.
+            # Restore the scheduler's exact last learning rate even when the
+            # optimizer itself has been freshly initialized for this run.
+            saved_lrs = payload["scheduler_state"].get("_last_lr", [])
+            if saved_lrs:
+                for group, saved_lr in zip(optimizer.param_groups, saved_lrs):
+                    group["lr"] = float(saved_lr)
+        if not payload.get("optimizer_state"):
+            LOG.info("No AdamW state in the compact checkpoint; optimizer moments start fresh while model/step/scheduler are resumed.")
         start_step = int(payload.get("step", 0))
         data_samples_seen = int(payload.get("data_samples_seen", start_step * grad_accum * batch_size))
         if payload.get("torch_rng_state") is not None:
